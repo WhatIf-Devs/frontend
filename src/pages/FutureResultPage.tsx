@@ -185,10 +185,12 @@ export function FutureResultPage() {
             )}
           </div>
 
-          {/* [RES-16] 이전 버전을 보는 중이면 안내 + 최신으로 */}
-          {!isViewingBase && viewing.no !== latest.no && (
+          {/* [RES-16] 최신이 아닌 버전(V1 포함)을 보는 중이면 안내 + 최신으로 (CodeRabbit 리뷰 반영)
+              비교선 안내는 V1이 아닐 때만 (V1을 볼 땐 비교선이 없으니까) */}
+          {viewing.no !== latest.no && (
             <div className="future-result__version-banner">
-              V{viewing.no} 보는 중 · 최신은 V{latest.no} · 기존 플랜(V1) 선과 함께 비교 중
+              V{viewing.no} 보는 중 · 최신은 V{latest.no}
+              {!isViewingBase && " · 기존 플랜(V1) 선과 함께 비교 중"}
               <button type="button" onClick={() => viewVersion(latest.no)}>
                 최신(V{latest.no})으로
               </button>
