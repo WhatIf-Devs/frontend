@@ -10,13 +10,32 @@ import {
   getViewingVersion,
   loadWorking,
   MAX_VERSIONS,
+  setGoalVisible,
   setViewing,
   startWorking,
   toCondition,
 } from "../state/workingScenario";
-import { simulate } from "../lib/simulate";
+import { addMonths, monthDiff, simulate } from "../lib/simulate";
+import { formatMoney, formatSignedMoney, moneyTone, type MoneyTone } from "../lib/format";
 import { useToast } from "../state/toast";
+import type { ScenarioCondition } from "../types/future";
 import type { EditRequest, WorkingScenario } from "../types/version";
+
+// [RES-10] 목표가 없을 때(또는 껐을 때) 고를 수 있는 기간
+const PERIODS = [12, 36, 60];
+
+/** 12 → "1년", 18 → "1년 6개월", 6 → "6개월" (정책표 6장) */
+function periodText(months: number): string {
+  const y = Math.floor(months / 12);
+  const m = months % 12;
+  return [y > 0 && `${y}년`, m > 0 && `${m}개월`].filter(Boolean).join(" ");
+}
+
+/** "2027-05" → "2027년 5월" (본문 표기, COM-11) */
+function monthText(yyyyMm: string): string {
+  const [y, m] = yyyyMm.split("-").map(Number);
+  return `${y}년 ${m}월`;
+}
 
 // W07(목표 있음) · W08(목표 없음) 결과 화면 + AI 패널
 // 두 가지 경로로 들어옴:
@@ -28,9 +47,11 @@ export function FutureResultPage() {
   const [working, setWorking] = useState<WorkingScenario | null>(() => (id ? null : loadWorking()));
   const [loadFailed, setLoadFailed] = useState(false);
   const [showAIPanel, setShowAIPanel] = useState(false);
-  const [pendingEditStep, setPendingEditStep] = useState<2 | 3 | null>(null); // 버전이 사라진다는 확인 중
+  const [pendingEditStep, setPendingEditStep] = useState<EditRequest["step"] | null>(null); // 버전이 사라진다는 확인 중
   // [RES-11] 슬라이더를 움직이는 중인 값 (null이면 움직이는 중 아님)
   const [draftSaving, setDraftSaving] = useState<number | null>(null);
+  // [RES-10] 화면에서만 바꿔 보는 기간 (null이면 입력한 기간). 저장되는 조건은 안 바뀜
+  const [viewMonths, setViewMonths] = useState<number | null>(null);
   const showToast = useToast();
 
   useEffect(() => {
@@ -83,9 +104,13 @@ export function FutureResultPage() {
 
   const viewing = getViewingVersion(working);
   const condition = viewing.condition;
-  const { series, summary } = viewing.result;
   const goal = condition.goalVisible === false ? undefined : condition.goal;
   const hasGoal = Boolean(goal);
+  // 목표를 보는 중에는 입력한 기간 그대로, 목표가 없을 때만 1·3·5년 전환 (RES-10)
+  const months = hasGoal ? condition.periodMonths : (viewMonths ?? condition.periodMonths);
+  const seriesFor = (c: ScenarioCondition) => simulate({ ...c, periodMonths: months }).series;
+  const { summary } = viewing.result;
+  const series = seriesFor(condition);
   const finalAsset = series[series.length - 1] ?? condition.currentAsset;
   const diffFromNow = finalAsset - condition.currentAsset;
   const base = working.versions[0]; // V1 기존 플랜 (비교선, 정책표 10장)
@@ -95,7 +120,7 @@ export function FutureResultPage() {
   // [RES-11] 슬라이더 미리보기: 움직이는 동안 바뀐 월 저축으로 다시 계산해서 점선으로
   const previewSeries =
     draftSaving !== null && draftSaving !== condition.monthlySaving
-      ? simulate({ ...condition, monthlySaving: draftSaving }).series
+      ? seriesFor({ ...condition, monthlySaving: draftSaving })
       : undefined;
 
   // 손을 떼면: 바뀐 월 저축으로 새 버전(Vn)을 만들고 그 버전을 보여 줌 → V1과 비교선으로 비교
@@ -116,11 +141,21 @@ export function FutureResultPage() {
   // [CHT-06] 버전 칩을 누르면 그 버전을 그래프에 표시
   const viewVersion = (no: number) => setWorking(setViewing(working, no));
 
-  const years = condition.periodMonths / 12;
-  const periodLabel = Number.isInteger(years) ? `${years}년` : `${condition.periodMonths}개월`;
+  const periodLabel = periodText(months);
+  const periodOptions = [...new Set([...PERIODS, condition.periodMonths])].sort((a, b) => a - b);
+  // 목표 X 핵심 숫자: 늘어난 돈에서 저축으로 모은 돈을 빼면 나머지가 이벤트 합계
+  const savedTotal = condition.monthlySaving * months;
+  const eventTotal = diffFromNow - savedTotal;
+  const fiveYears = simulate({ ...condition, periodMonths: 60 }).series;
+  // 기간을 줄여서 그래프에 안 들어온 이벤트 (정책표 3장: 계산에서 빼고 알려 주기)
+  const hiddenEvents = condition.events.filter((ev) => monthDiff(condition.startMonth, ev.month) > months).length;
+  // [RES-15] 자산이 처음으로 0 아래가 되는 달
+  const minusIndex = series.findIndex((v) => v < 0);
+  // 월 저축이 100만원을 넘으면 슬라이더 최대를 2배로 (정책표 8장)
+  const sliderMax = condition.monthlySaving > 100 ? condition.monthlySaving * 2 : 100;
 
   // RES-13: 이벤트·목표 수정 → 입력 화면(W05·W06)으로, 지금 조건을 채운 채로 이동
-  const goEdit = (step: 2 | 3) => {
+  const goEdit = (step: EditRequest["step"]) => {
     const request: EditRequest = {
       condition,
       base: working.baseScenarioId
@@ -132,34 +167,68 @@ export function FutureResultPage() {
   };
 
   // RES-02: AI 대화·슬라이더로 만든 버전(V2~)이 있으면 사라진다고 한 번 더 확인
-  const requestEdit = (step: 2 | 3) => {
+  const requestEdit = (step: EditRequest["step"]) => {
     if (working.versions.length > 1) setPendingEditStep(step);
     else goEdit(step);
   };
 
+  const goalName = goal?.name || "내 목표"; // 이름을 비우면 '내 목표' (정책표 2장)
   let headline: string;
   if (goal && summary.shortfall !== undefined) {
     headline =
       summary.shortfall > 0
-        ? `${goal.name}까지 ${summary.shortfall.toLocaleString()}만원 부족해요`
-        : `${goal.name} 목표를 ${(-summary.shortfall).toLocaleString()}만원 넘겨요`;
+        ? `${goalName}까지 ${formatMoney(summary.shortfall)} 부족해요`
+        : summary.shortfall === 0
+          ? `${goalName} 목표를 딱 맞게 달성해요`
+          : `${goalName} 목표를 ${formatMoney(-summary.shortfall)} 넘겨요`;
   } else {
-    headline = `지금처럼 모으면 ${periodLabel} 뒤 ${finalAsset.toLocaleString()}만원이 돼요`;
+    headline = `지금처럼 모으면 ${periodLabel} 뒤 ${formatMoney(finalAsset)}이 돼요`;
   }
 
   return (
     <div className="page">
       <Header />
       <main className="future-result">
-        <div className="future-result__breadcrumb">
-          <Link to="/futures">내 미래</Link> / {condition.name}
-          <span className="scenario-card__badge">{hasGoal ? "목표 o" : "목표 x"}</span>
+        <div className="future-result__top">
+          <div className="future-result__breadcrumb">
+            <Link to="/futures">내 미래</Link> / <strong>{condition.name}</strong>
+            <span className="scenario-card__badge">{hasGoal ? "목표 o" : "목표 x"}</span>
+          </div>
+          <div className="future-result__top-actions">
+            {/* [RES-09] 끄면 같은 계획을 목표 없는 그래프로 봄 (목표 값은 그대로). 목표가 아예 없으면 못 켬 */}
+            <button
+              type="button"
+              role="switch"
+              className="goal-switch"
+              aria-checked={hasGoal}
+              disabled={!condition.goal}
+              onClick={() => {
+                setViewMonths(null);
+                setWorking(setGoalVisible(working, !hasGoal));
+              }}
+            >
+              목표 표시
+              <span className="goal-switch__track" aria-hidden="true" />
+            </button>
+            <button type="button" className="future-result__edit" onClick={() => requestEdit(1)}>
+              입력 수정
+            </button>
+            {/* W10 저장 화면으로 이동. 저장할 버전은 getSaveTarget()으로 W10이 직접 읽음 */}
+            <button type="button" className="button--primary" onClick={() => navigate("/save")}>
+              상황 저장하기
+            </button>
+          </div>
         </div>
 
         <section className="future-result__main">
-          {goal && (
+          {goal ? (
             <div className="future-result__goal-tag">
-              {goal.name} · {goal.deadline}까지
+              {goalName}
+              {goal.deadline && ` · ${monthText(goal.deadline)}까지`}
+            </div>
+          ) : (
+            <div className="future-result__goal-tag future-result__goal-tag--period">
+              {periodLabel} 뒤 · {monthText(addMonths(condition.startMonth, months))}
             </div>
           )}
 
@@ -168,19 +237,26 @@ export function FutureResultPage() {
           <div className="future-result__stats">
             {hasGoal && goal ? (
               <>
-                <StatCard label={`${condition.periodMonths}개월 뒤 예상 자산`} value={`${finalAsset.toLocaleString()}만원`} />
-                <StatCard label="목표 금액" value={`${goal.amount.toLocaleString()}만원`} />
+                <StatCard label={`${condition.periodMonths}개월 뒤 예상 자산`} value={formatMoney(finalAsset)} />
+                <StatCard label="목표 금액" value={formatMoney(goal.amount)} />
                 <StatCard label="목표 달성률" value={summary.achievementRate !== undefined ? `${summary.achievementRate}%` : "—"} />
                 <StatCard
                   label="매달 더 모으면 도달"
-                  value={summary.extraSavingNeeded !== undefined ? `약 ${summary.extraSavingNeeded.toLocaleString()}만원` : "—"}
+                  value={summary.extraSavingNeeded !== undefined ? `약 ${formatMoney(summary.extraSavingNeeded)}` : "—"}
                 />
               </>
             ) : (
               <>
-                <StatCard label="지금보다" value={`${diffFromNow >= 0 ? "+" : ""}${diffFromNow.toLocaleString()}만원`} />
-                <StatCard label="매달 저축" value={`${condition.monthlySaving.toLocaleString()}만원`} />
-                <StatCard label={`${condition.periodMonths}개월 뒤`} value={`${finalAsset.toLocaleString()}만원`} />
+                <StatCard label="지금보다" value={formatSignedMoney(diffFromNow)} tone={moneyTone(diffFromNow)} />
+                <StatCard
+                  label={`월 ${formatMoney(condition.monthlySaving)} × ${months}회`}
+                  value={formatSignedMoney(savedTotal)}
+                />
+                <StatCard label="이벤트 합계" value={formatSignedMoney(eventTotal)} tone={moneyTone(eventTotal)} />
+                <StatCard
+                  label="1년 뒤 / 5년 뒤"
+                  value={`${fiveYears[12].toLocaleString("ko-KR")} / ${formatMoney(fiveYears[60])}`}
+                />
               </>
             )}
           </div>
@@ -214,14 +290,42 @@ export function FutureResultPage() {
             </div>
           )}
 
+          {/* [RES-15] 자산이 0 아래로 내려가면 첫 달과 금액을 경고 */}
+          {minusIndex >= 0 && (
+            <p className="future-result__warning" role="alert">
+              {monthText(addMonths(condition.startMonth, minusIndex))}에 자산이 {formatMoney(series[minusIndex])}이 돼요.
+              지출 시점을 확인해 보세요.
+            </p>
+          )}
+
+          {/* [RES-10] 기간 전환 (목표 없을 때만). 그래프와 핵심 숫자가 같이 바뀜 */}
+          {!hasGoal && (
+            <div className="future-result__periods" role="group" aria-label="기간 선택">
+              {periodOptions.map((m) => (
+                <button key={m} type="button" aria-pressed={m === months} onClick={() => setViewMonths(m)}>
+                  {periodText(m)}
+                </button>
+              ))}
+            </div>
+          )}
+
           <AssetChart
             series={series}
             startMonth={condition.startMonth}
             goal={goal}
-            seriesName={`V${viewing.no} ${viewing.title}`}
-            baseSeries={isViewingBase ? undefined : base.result.series}
+            height={320}
+            detailed
+            events={condition.events}
+            seriesName={isViewingBase ? undefined : `V${viewing.no} ${viewing.title}`}
+            baseSeries={isViewingBase ? undefined : seriesFor(base.condition)}
             previewSeries={previewSeries}
           />
+
+          {hiddenEvents > 0 && (
+            <p className="future-result__note">이벤트 {hiddenEvents}개는 이 기간 밖이라 계산에서 뺐어요.</p>
+          )}
+          {/* [COM-05] 모든 결과 화면에 항상 표시 */}
+          <p className="future-result__note">이자·세금 미반영 · 가정 기반 시뮬레이션이에요.</p>
 
           {/* [RES-11] 월 저축 슬라이더: 움직이는 중에는 점선 미리보기, 손을 떼면 새 버전으로 결과 갱신 */}
           <div className="future-result__saving">
@@ -230,9 +334,9 @@ export function FutureResultPage() {
               id="saving-slider"
               type="range"
               min={0}
-              max={100}
+              max={sliderMax}
               step={1}
-              value={draftSaving ?? Math.min(condition.monthlySaving, 100)}
+              value={draftSaving ?? condition.monthlySaving}
               onChange={(e) => setDraftSaving(Number(e.target.value))}
               onPointerUp={commitSaving}
               // 키보드(←→)는 누를 때마다 버전이 생기지 않게, Enter나 칸을 벗어날 때(blur) 확정
@@ -243,7 +347,7 @@ export function FutureResultPage() {
               aria-valuetext={`${(draftSaving ?? condition.monthlySaving).toLocaleString()}만원`}
             />
             <span>{(draftSaving ?? condition.monthlySaving).toLocaleString()}만원</span>
-            <small>0 ~ 100만원 · 움직이면 그래프에 점선으로 바로 보여요</small>
+            <small>0 ~ {formatMoney(sliderMax)} · 움직이면 그래프에 점선으로 바로 보여요</small>
           </div>
 
           <div className="future-result__actions">
@@ -258,10 +362,6 @@ export function FutureResultPage() {
             )}
             <button type="button" onClick={() => setShowAIPanel((v) => !v)}>
               AI에게 물어보기
-            </button>
-            {/* W10 저장 화면으로 이동. 저장할 버전은 getSaveTarget()으로 W10이 직접 읽음 */}
-            <button type="button" className="button--primary" onClick={() => navigate("/save")}>
-              상황 저장하기
             </button>
           </div>
         </section>
@@ -282,11 +382,11 @@ export function FutureResultPage() {
   );
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
+function StatCard({ label, value, tone = "flat" }: { label: string; value: string; tone?: MoneyTone }) {
   return (
     <div className="stat-card">
       <span className="stat-card__label">{label}</span>
-      <strong className="stat-card__value">{value}</strong>
+      <strong className={`stat-card__value stat-card__value--${tone}`}>{value}</strong>
     </div>
   );
 }

@@ -28,7 +28,7 @@ export interface WorkingScenario {
 export interface EditRequest {
   condition: ScenarioCondition;
   base?: { id: string; name: string }; // 저장된 상황을 열어서 수정 중이면 그 상황 (덮어쓰기 선택지 유지)
-  step: 2 | 3; // 2 = 이벤트(W05), 3 = 목표(W06)
+  step: 1 | 2 | 3; // 1 = 기본 정보(W04), 2 = 이벤트(W05), 3 = 목표(W06)
 }
 
 /**
