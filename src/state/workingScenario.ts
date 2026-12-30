@@ -96,6 +96,14 @@ export function updateViewingCondition(
   return next;
 }
 
+/** [RES-09] 목표 표시 켜고 끄기. 버전을 바꿔 봐도 그대로이도록 모든 버전에 같이 적용 (목표 값은 지우지 않음) */
+export function setGoalVisible(w: WorkingScenario, visible: boolean): WorkingScenario {
+  const versions = w.versions.map((v) => ({ ...v, condition: { ...v.condition, goalVisible: visible } }));
+  const next = { ...w, versions };
+  write(next);
+  return next;
+}
+
 /** W10 저장 화면이 읽는 값 */
 export function getSaveTarget(): SaveTarget | null {
   let w = loadWorking();
