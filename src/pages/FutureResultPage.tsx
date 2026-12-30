@@ -10,10 +10,12 @@ import {
   getViewingVersion,
   loadWorking,
   MAX_VERSIONS,
+  removeVersion,
   setGoalVisible,
   setViewing,
   startWorking,
   toCondition,
+  updateViewingCondition,
 } from "../state/workingScenario";
 import { addMonths, monthDiff, simulate } from "../lib/simulate";
 import { formatMoney, formatSignedMoney, moneyTone, type MoneyTone } from "../lib/format";
@@ -65,6 +67,9 @@ export function FutureResultPage() {
           return;
         }
         setWorking(startWorking(toCondition(f), { id: f.id, name: f.name }));
+        // 주소를 /result로 바꿔 둠. /futures/:id에 머물면 새로고침이나 저장 화면에서 '뒤로 가기' 때
+        // 저장본을 다시 열면서 만들어 둔 버전(V2~)이 사라지기 때문 (정책표 10장: 새로고침해도 유지)
+        navigate("/result", { replace: true });
       })
       .catch(() => {
         if (!ignored) setLoadFailed(true);
@@ -72,7 +77,7 @@ export function FutureResultPage() {
     return () => {
       ignored = true;
     };
-  }, [id]);
+  }, [id, navigate]);
 
   if (loadFailed) {
     return (
@@ -123,19 +128,44 @@ export function FutureResultPage() {
       ? seriesFor({ ...condition, monthlySaving: draftSaving })
       : undefined;
 
-  // 손을 떼면: 바뀐 월 저축으로 새 버전(Vn)을 만들고 그 버전을 보여 줌 → V1과 비교선으로 비교
-  // (AI 없이도 "조건 변경 → 시나리오 비교"가 되게. AI 질문으로 만드는 버전과 같은 목록에 쌓여요)
+  // 버전 추가 (10개가 넘으면 안내). 만들어지면 그 버전을 바로 보여 줌
+  const createVersion = (title: string, next: ScenarioCondition): boolean => {
+    const added = addVersion(working, title, next);
+    if (!added) {
+      showToast(`버전은 ${MAX_VERSIONS}개까지 만들 수 있어요. 안 쓰는 버전을 지우거나 저장해 주세요.`, "error");
+      return false;
+    }
+    setWorking(added);
+    return true;
+  };
+
+  // 손을 떼면
+  // - V1(비교 기준)을 보는 중: V1은 그대로 두고 새 버전을 만듦
+  // - V2~를 보는 중: 새로 만들지 않고 그 버전을 고침 → 움직일 때마다 버전이 쌓이지 않음
   const commitSaving = () => {
     if (draftSaving === null) return;
     const next = draftSaving;
     setDraftSaving(null);
     if (next === condition.monthlySaving) return;
-    const added = addVersion(working, `월 ${next.toLocaleString()}만원`, { ...condition, monthlySaving: next });
-    if (!added) {
-      showToast(`버전은 ${MAX_VERSIONS}개까지 만들 수 있어요. 저장하거나 이전 버전을 활용해 주세요.`, "error");
+    const title = `월 ${formatMoney(next)}`;
+    if (isViewingBase) {
+      createVersion(title, { ...condition, monthlySaving: next });
       return;
     }
-    setWorking(added);
+    // AI 질문으로 만든 버전은 질문에서 나온 이름을 그대로 둠
+    setWorking(updateViewingCondition(working, { monthlySaving: next }, viewing.question ? undefined : title));
+  };
+
+  // '+ 버전 추가': 지금 보는 버전을 복사해서 새 버전으로. 그 뒤 슬라이더를 움직이면 새 버전만 바뀜
+  const copyVersion = () => {
+    if (createVersion(viewing.title, condition)) {
+      showToast("새 버전을 만들었어요. 슬라이더를 움직여 바꿔 보세요.");
+    }
+  };
+
+  const deleteVersion = (no: number) => {
+    setWorking(removeVersion(working, no));
+    showToast(`V${no} 버전을 삭제했어요.`);
   };
 
   // [CHT-06] 버전 칩을 누르면 그 버전을 그래프에 표시
@@ -147,8 +177,12 @@ export function FutureResultPage() {
   const savedTotal = condition.monthlySaving * months;
   const eventTotal = diffFromNow - savedTotal;
   const fiveYears = simulate({ ...condition, periodMonths: 60 }).series;
-  // 기간을 줄여서 그래프에 안 들어온 이벤트 (정책표 3장: 계산에서 빼고 알려 주기)
-  const hiddenEvents = condition.events.filter((ev) => monthDiff(condition.startMonth, ev.month) > months).length;
+  // 계산에서 빠진 이벤트 수 (정책표 3장: 빼고 알려 주기). 계산은 시작 다음 달(1)부터 마지막 달까지라서
+  // 기간 뒤의 이벤트와, 시작월을 늦춰서 지나가 버린 '한 번' 이벤트가 빠짐. '매달'은 시작 전 것도 계속 계산됨
+  const hiddenEvents = condition.events.filter((ev) => {
+    const index = monthDiff(condition.startMonth, ev.month);
+    return index > months || (index < 1 && ev.repeat !== "monthly");
+  }).length;
   // [RES-15] 자산이 처음으로 0 아래가 되는 달
   const minusIndex = series.findIndex((v) => v < 0);
   // 월 저축이 100만원을 넘으면 슬라이더 최대를 2배로 (정책표 8장)
@@ -277,16 +311,32 @@ export function FutureResultPage() {
           {working.versions.length > 1 && (
             <div className="future-result__versions" role="group" aria-label="버전 선택">
               {working.versions.map((v) => (
-                <button
+                <span
                   key={v.no}
-                  type="button"
                   className={`future-result__version${v.no === viewing.no ? " future-result__version--active" : ""}`}
-                  aria-pressed={v.no === viewing.no}
-                  onClick={() => viewVersion(v.no)}
                 >
-                  V{v.no} {v.title}
-                </button>
+                  <button type="button" aria-pressed={v.no === viewing.no} onClick={() => viewVersion(v.no)}>
+                    V{v.no} {v.title}
+                  </button>
+                  {/* V1은 비교 기준이라 못 지움 */}
+                  {v.no !== base.no && (
+                    <button
+                      type="button"
+                      className="future-result__version-delete"
+                      aria-label={`V${v.no} ${v.title} 삭제`}
+                      onClick={() => deleteVersion(v.no)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
               ))}
+              {/* V1에서는 슬라이더만 움직여도 새 버전이 생기니까 V2~를 볼 때만 */}
+              {!isViewingBase && (
+                <button type="button" className="future-result__version-add" onClick={copyVersion}>
+                  + 버전 추가
+                </button>
+              )}
             </div>
           )}
 
@@ -347,7 +397,7 @@ export function FutureResultPage() {
               aria-valuetext={`${(draftSaving ?? condition.monthlySaving).toLocaleString()}만원`}
             />
             <span>{(draftSaving ?? condition.monthlySaving).toLocaleString()}만원</span>
-            <small>0 ~ {formatMoney(sliderMax)} · 움직이면 그래프에 점선으로 바로 보여요</small>
+            <small>0 ~ {formatMoney(sliderMax)} · 움직이면 점선으로 보이고, 손을 떼면 {isViewingBase ? "새 버전이 생겨요" : `V${viewing.no} 버전이 바뀌어요`}</small>
           </div>
 
           <div className="future-result__actions">

@@ -101,7 +101,8 @@ function MarkerLabel({
   return (
     <text
       x={cx}
-      y={up ? cy - distance + 8 : cy + distance}
+      // 점이 그래프 맨 위에 가까워도 라벨이 잘리지 않게 최소 14px은 남김
+      y={up ? Math.max(cy - distance + 8, 14) : cy + distance}
       textAnchor="middle"
       fontSize={12}
       fontWeight={700}

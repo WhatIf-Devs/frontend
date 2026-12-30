@@ -19,6 +19,7 @@ export interface WorkingScenario {
   baseScenarioName?: string;
   versions: ScenarioVersion[];
   viewingNo: number; // 지금 그래프에 보이는 버전 번호
+  lastNo?: number; // 지금까지 만든 가장 큰 번호. V3를 지워도 다음은 V4 (번호 재사용 안 함, 정책표 10장)
 }
 
 /**

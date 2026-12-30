@@ -898,11 +898,22 @@
 }
 
 .future-result__version {
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
   border: 1px solid #dce5ee;
   border-radius: 999px;
   background: #fff;
   color: #13294b;
+  overflow: hidden;
+}
+
+.future-result__version button,
+.future-result__version-add {
+  min-height: 36px;
+  padding: 4px 14px;
+  border: none;
+  background: none;
+  color: inherit;
   font-size: 14px;
   cursor: pointer;
 }
@@ -911,6 +922,33 @@
   background: #13294b;
   border-color: #13294b;
   color: #fff;
+}
+
+/* 칩 안의 × (버전 삭제) */
+.future-result__version .future-result__version-delete {
+  min-width: 36px;
+  margin-left: -10px;
+  padding: 4px 8px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.future-result__version .future-result__version-delete:hover {
+  background: rgba(185, 44, 44, 0.85);
+  color: #fff;
+}
+
+/* 포커스 테두리가 둥근 칩에 잘리지 않게 안쪽으로 */
+.future-result__version button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+  border-radius: 999px;
+}
+
+.future-result__version-add {
+  border: 1px dashed #8a9bb0;
+  border-radius: 999px;
+  color: #52667a;
 }
 
 /* 이전 버전 보는 중 배너 (RES-16) */

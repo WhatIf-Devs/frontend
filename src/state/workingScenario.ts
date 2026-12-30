@@ -74,24 +74,37 @@ export function addVersion(
   question?: string,
 ): WorkingScenario | null {
   if (w.versions.length >= MAX_VERSIONS) return null;
-  const no = Math.max(...w.versions.map((v) => v.no)) + 1;
+  const no = Math.max(w.lastNo ?? 0, ...w.versions.map((v) => v.no)) + 1;
   const version: ScenarioVersion = { no, title, question, condition, result: simulate(condition) };
-  const next = { ...w, versions: [...w.versions, version], viewingNo: no };
+  const next = { ...w, versions: [...w.versions, version], viewingNo: no, lastNo: no };
   write(next);
   return next;
 }
 
-/** 보고 있는 버전의 조건 일부만 바꾸기 (예: 목표 표시 토글). 버전은 새로 만들지 않음 */
+/** 보고 있는 버전의 조건 일부만 바꾸기 (예: V2에서 슬라이더를 다시 움직임). 버전은 새로 만들지 않음 */
 export function updateViewingCondition(
   w: WorkingScenario,
   patch: Partial<ScenarioCondition>,
+  title?: string, // 버전 이름도 같이 바꿀 때
 ): WorkingScenario {
   const versions = w.versions.map((v) => {
     if (v.no !== w.viewingNo) return v;
     const condition = { ...v.condition, ...patch };
-    return { ...v, condition, result: simulate(condition) };
+    return { ...v, title: title ?? v.title, condition, result: simulate(condition) };
   });
   const next = { ...w, versions };
+  write(next);
+  return next;
+}
+
+/** 버전 삭제. V1은 비교 기준이라 못 지움. 보고 있던 버전을 지우면 바로 앞 버전을 보여 줌 */
+export function removeVersion(w: WorkingScenario, no: number): WorkingScenario {
+  if (no === w.versions[0].no) return w;
+  const versions = w.versions.filter((v) => v.no !== no);
+  const before = versions.filter((v) => v.no < no);
+  const viewingNo = w.viewingNo === no ? before[before.length - 1].no : w.viewingNo;
+  const lastNo = Math.max(w.lastNo ?? 0, ...w.versions.map((v) => v.no));
+  const next = { ...w, versions, viewingNo, lastNo };
   write(next);
   return next;
 }
